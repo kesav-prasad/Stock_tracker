@@ -1,7 +1,10 @@
-const YahooFinance = require('yahoo-finance2').default;
-const yf = new YahooFinance();
+const yahooFinance = require('yahoo-finance2').default;
 async function run() {
-  const chart = await yf.chart('RELIANCE.NS', { period1: '2026-08-01', period2: '2026-08-10', interval: '1d' });
-  console.log(chart.quotes[0].date);
+  try {
+    const data = await yahooFinance.chart('NIFTYBEES.NS', { period1: '2026-09-09', period2: '2026-10-05' });
+    console.log(data);
+  } catch(e) {
+    console.log(e);
+  }
 }
 run();

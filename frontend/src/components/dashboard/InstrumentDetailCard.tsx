@@ -3,6 +3,7 @@ import { Upload, LineChart, CheckCircle2, ArrowLeft, Star } from 'lucide-react';
 import { DetailedChart } from '../DetailedChart';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { SwipeBackOverlay } from '../layout/SwipeBackOverlay';
 
 interface InstrumentDetailCardProps {
   symbol: string;
@@ -59,6 +60,7 @@ export function InstrumentDetailCard({ symbol, meta, seriesData, series, onToggl
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', gap: '16px' }}>
+      <SwipeBackOverlay />
       <button 
         onClick={() => navigate(-1)} 
         className="btn-action" 

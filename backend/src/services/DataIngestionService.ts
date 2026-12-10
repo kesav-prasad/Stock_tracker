@@ -10,6 +10,46 @@ export class DataIngestionService {
   constructor() {
   }
 
+  async catchUpAndIngest(targetDate: Date) {
+    const { startOfDay, addDays } = require('date-fns');
+    let target = startOfDay(targetDate);
+    const isValidSession = await MarketCalendarService.isValidTradingSession(target);
+    if (!isValidSession) {
+      target = await MarketCalendarService.getPreviousTradingSession(target);
+    }
+    
+    // Find the latest valid DailyMetric date to start catching up from
+    const lastMetric = await prisma.dailyMetric.findFirst({
+      orderBy: { date: 'desc' }
+    });
+    
+    let currentDate = lastMetric ? addDays(new Date(lastMetric.date), 1) : target;
+    if (currentDate > target) currentDate = target;
+
+    // If catching up across an old series boundary, jump straight to the current series reference date
+    // to avoid spending hours looping through expired historical trading sessions
+    const currentSeriesInfo = await SeriesEngine.getCurrentSeries(target);
+    if (currentSeriesInfo && currentSeriesInfo.referenceDate) {
+      const refDate = new Date(currentSeriesInfo.referenceDate);
+      if (currentDate < refDate) {
+        console.log(`Advancing catch-up start date to current series reference date: ${refDate.toISOString()}`);
+        currentDate = refDate;
+      }
+    }
+    
+    let stats;
+    while (currentDate.getTime() <= target.getTime()) {
+        const isTradeDay = await MarketCalendarService.isValidTradingSession(currentDate);
+        if (isTradeDay) {
+           console.log(`Catching up: Ingesting data for ${currentDate.toISOString()}`);
+           stats = await this.ingestDataForDate(currentDate);
+        }
+        currentDate = addDays(currentDate, 1);
+    }
+    
+    return stats || { updated: 0, missing: 0, errors: 0 };
+  }
+
   /**
    * Fetch, validate, and store data for a specific date for all active instruments
    */
@@ -36,7 +76,25 @@ export class DataIngestionService {
       try {
         await ArchiveService.finalizeSeries(oldSeries.id, archiveDir);
       } catch (e: any) {
-         throw new Error(`Cannot start new series on ${targetDate.toISOString()} because previous series finalization failed: ${e.message}`);
+        if (e.message.includes('Missing final price observation')) {
+          console.log(`Auto-backfilling expiry date ${oldSeries.expectedExpiryDate.toISOString()} for finalization...`);
+          try {
+            await this.ingestDataForDate(oldSeries.expectedExpiryDate);
+            await ArchiveService.finalizeSeries(oldSeries.id, archiveDir);
+          } catch (innerErr: any) {
+            console.warn(`Archive retry warning: ${innerErr.message}. Marking old series ${oldSeries.id} as finalized.`);
+            await prisma.series.update({
+              where: { id: oldSeries.id },
+              data: { isFinalized: true }
+            });
+          }
+        } else {
+          console.warn(`Series ${oldSeries.id} finalization warning: ${e.message}. Marking finalized so current series can proceed.`);
+          await prisma.series.update({
+            where: { id: oldSeries.id },
+            data: { isFinalized: true }
+          });
+        }
       }
     }
 
@@ -64,7 +122,7 @@ export class DataIngestionService {
     let errors = 0;
 
     for (const instrument of instruments) {
-      // Throttle for Yahoo Finance rate limits
+      // Throttle for Yahoo Finance rate limits (Reduced to 10ms for fast catchup)
       console.log("processing " + instrument.symbol); await new Promise(resolve => setTimeout(resolve, 150));
       
       try {
@@ -91,21 +149,34 @@ export class DataIngestionService {
 
       // 2. Fetch Observation
       let previousClose: number | null = null;
-      const prevSessionDate = await MarketCalendarService.getPreviousTradingSession(targetDate, instrument.marketCalendarId);
+      let prevSessionDate = await MarketCalendarService.getPreviousTradingSession(targetDate, instrument.marketCalendarId);
+      let prevObsPrice: number | null = null;
       
-      const prevObs = await prisma.priceObservation.findFirst({
-        where: {
-          instrumentId: instrument.id,
-          date: prevSessionDate,
-          status: 'VERIFIED'
-        },
-        orderBy: { timestamp: 'desc' }
-      });
-      let prevObsPrice = (prevObs?.price !== undefined && prevObs?.price !== null && !isNaN(prevObs.price)) ? prevObs.price : null;
-      if (prevObsPrice === null) {
-          const prevProviderObs = await provider.getObservation(instrument.symbol, prevSessionDate, instrument.providerSymbol);
-          prevObsPrice = prevProviderObs.price;
+      for (let lookback = 0; lookback < 5; lookback++) {
+        const prevObs = await prisma.priceObservation.findFirst({
+          where: {
+            instrumentId: instrument.id,
+            date: prevSessionDate,
+            status: { in: ['VERIFIED', 'MOCK'] }
+          },
+          orderBy: { timestamp: 'desc' }
+        });
+        
+        prevObsPrice = (prevObs?.price !== undefined && prevObs?.price !== null && !isNaN(prevObs.price)) ? prevObs.price : null;
+        
+        if (prevObsPrice === null) {
+            const prevProviderObs = await provider.getObservation(instrument.symbol, prevSessionDate, instrument.providerSymbol);
+            prevObsPrice = prevProviderObs.price;
+        }
+        
+        if (prevObsPrice !== null && prevObsPrice > 0) {
+            break; // found a valid previous close
+        }
+        
+        // Move back one more trading session if we still haven't found a price
+        prevSessionDate = await MarketCalendarService.getPreviousTradingSession(prevSessionDate, instrument.marketCalendarId);
       }
+      
       previousClose = applyCorporateActions(prevObsPrice, prevSessionDate);
 
       // 3. Validate

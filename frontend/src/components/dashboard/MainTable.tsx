@@ -647,11 +647,26 @@ let activeFormat: Partial<FormatState> = {};
   };
 
 
+  const [customPrices, setCustomPrices] = useState<Record<string, number>>({});
+  
+  useEffect(() => {
+    if (!customDate) {
+      setCustomPrices({});
+      return;
+    }
+    fetch(`http://localhost:3001/api/prices-by-date?date=${customDate}`)
+      .then(res => res.json())
+      .then(data => setCustomPrices(data))
+      .catch(console.error);
+  }, [customDate]);
+
   let sortedMetrics = [...(metrics || [])].map(m => {
-    let customChange = m.customChange;
-    if (customDate && matrix?.rows?.[m.instrument]?.data?.[customDate]?.price) {
-      const oldPrice = matrix.rows[m.instrument].data[customDate].price;
-      if (oldPrice) customChange = ((m.currentPrice - oldPrice) / oldPrice) * 100;
+    let customChange = null;
+    if (customDate) {
+      const oldPrice = customPrices[m.instrument];
+      if (oldPrice && m.currentPrice) {
+        customChange = ((m.currentPrice - oldPrice) / oldPrice) * 100;
+      }
     }
 
     let todayChange = m.todayChange;
@@ -668,6 +683,11 @@ let activeFormat: Partial<FormatState> = {};
 
     return { ...m, customChange, todayChange };
   });
+
+  if (categoryFilter && categoryFilter !== 'All Categories') {
+    sortedMetrics = sortedMetrics.filter(m => m.category === categoryFilter);
+  }
+
   if (searchTerm) {
     const q = searchTerm.toLowerCase();
     sortedMetrics = sortedMetrics.filter(m => 

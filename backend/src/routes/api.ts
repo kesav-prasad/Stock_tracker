@@ -17,7 +17,7 @@ const ingestionService = new DataIngestionService();
 router.post('/refresh', async (req, res) => {
   try {
     const targetDate = req.body?.date ? new Date(req.body.date) : new Date();
-    const stats = await ingestionService.ingestDataForDate(targetDate);
+    const stats = await ingestionService.catchUpAndIngest(targetDate);
     res.json({ success: true, message: 'Data refreshed', stats });
   } catch (error: any) {
     console.error(error.stack); res.status(500).json({ success: false, error: error.message, stack: error.stack });
@@ -65,7 +65,7 @@ router.get('/dashboard', async (req, res) => {
     const today = new Date();
     const currentSeriesInfo = await SeriesEngine.getCurrentSeries(today);
     
-    const series = await prisma.series.findFirst({
+    let series = await prisma.series.findFirst({
       where: {
         referenceDate: currentSeriesInfo.referenceDate,
         expectedExpiryDate: currentSeriesInfo.expectedExpiryDate
@@ -78,6 +78,17 @@ router.get('/dashboard', async (req, res) => {
         }
       }
     });
+
+    if (!series) {
+      series = await prisma.series.findFirst({
+        orderBy: { referenceDate: 'desc' },
+        include: {
+          dailyMetrics: {
+            include: { instrument: true }
+          }
+        }
+      });
+    }
 
     if (!series) {
       return res.json({ series: null, metrics: [] });
@@ -825,5 +836,47 @@ router.delete('/overrides/formats/:key', async (req, res) => {
     res.status(500).json({ success: false, error: error.message });
   }
 });
+
+router.get('/prices-by-date', async (req, res) => {
+  try {
+    const { date } = req.query;
+    if (!date || typeof date !== 'string') return res.status(400).json({ error: 'Date is required' });
+    
+    // date comes as YYYY-MM-DD
+    const [year, month, day] = date.split('-').map(Number);
+    // The daily metric for a date (e.g. Sep 30) is stored as 00:00 IST of that date.
+    // In UTC, this is 18:30 of the PREVIOUS day.
+    const targetEnd = new Date(Date.UTC(year, month - 1, day - 1, 18, 30, 0));
+
+    // Smart lookup: get the latest available price on or before the selected date.
+    // This perfectly handles holidays, weekends, and gaps without hard failures.
+    const result: any = await prisma.$queryRaw`
+      SELECT i.symbol, d.price
+      FROM DailyMetric d
+      JOIN Instrument i ON d.instrumentId = i.id
+      INNER JOIN (
+        SELECT instrumentId, MAX(date) as maxDate
+        FROM DailyMetric
+        WHERE date <= ${targetEnd} AND price IS NOT NULL
+        GROUP BY instrumentId
+      ) latest ON d.instrumentId = latest.instrumentId AND d.date = latest.maxDate
+    `;
+    console.log(`[prices-by-date] targetEnd=${targetEnd.toISOString()}, result.length=${result?.length}`);
+    if (result?.length > 0) console.log(`[prices-by-date] sample:`, result[0]);
+
+    const prices: Record<string, number> = {};
+    for (const row of result) {
+      if (row.price !== null) {
+        prices[row.symbol] = row.price;
+      }
+    }
+
+    res.json(prices);
+  } catch (err) {
+    console.error('Error fetching prices by date:', err);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
 
 export default router;

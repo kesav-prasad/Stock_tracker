@@ -1,7 +1,8 @@
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
-async function run() {
-  const series = await prisma.series.findMany();
-  console.log(series);
+
+async function check() {
+  const s = await prisma.series.findMany();
+  console.log(s);
 }
-run().catch(console.error).finally(() => prisma.$disconnect());
+check().finally(() => prisma.$disconnect());

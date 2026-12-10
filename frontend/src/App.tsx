@@ -141,7 +141,7 @@ export default function App() {
     }
   };
 
-  const handleToggleFavourite = (symbol: string, isFavourite: boolean) => {
+  const handleToggleFavourite = async (symbol: string, isFavourite: boolean) => {
     setData((prev: any) => {
       if (!prev || !prev.metrics) return prev;
       return {
@@ -151,6 +151,16 @@ export default function App() {
         )
       };
     });
+
+    try {
+      await fetch(`http://localhost:3001/api/instruments/${symbol}/favourite`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isFavourite })
+      });
+    } catch (e) {
+      console.error('Failed to update favourite in backend', e);
+    }
   };
 
   const layoutProps = {

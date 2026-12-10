@@ -28,11 +28,17 @@ export class ArchiveService {
 
     for (const instrument of instruments) {
       // 3. Verify required observations exist on the expiry date
+      const dateBufferStart = new Date(series.expectedExpiryDate.getTime() - 12 * 60 * 60 * 1000);
+      const dateBufferEnd = new Date(series.expectedExpiryDate.getTime() + 12 * 60 * 60 * 1000);
       const expiryObs = await prisma.priceObservation.findFirst({
         where: {
           instrumentId: instrument.id,
-          date: series.expectedExpiryDate
-        }
+          date: {
+            gte: dateBufferStart,
+            lte: dateBufferEnd
+          }
+        },
+        orderBy: { timestamp: 'desc' }
       });
       if (!expiryObs || expiryObs.price === null) {
         throw new Error(`Missing final price observation for ${instrument.symbol} on expiry date ${series.expectedExpiryDate.toISOString()}`);
@@ -75,7 +81,11 @@ export class ArchiveService {
 
     // 9. Update Instrument with Last Series snapshot
     for (const instrument of instruments) {
-      const finalMetric = series.dailyMetrics.find(m => m.instrumentId === instrument.id && m.date.getTime() === series.expectedExpiryDate.getTime());
+      const finalMetric = series.dailyMetrics.find(m => {
+         const t = m.date.getTime();
+         const target = series.expectedExpiryDate.getTime();
+         return m.instrumentId === instrument.id && t >= target - 12 * 60 * 60 * 1000 && t <= target + 12 * 60 * 60 * 1000;
+      });
       if (finalMetric && finalMetric.seriesChange !== null) {
         await prisma.instrument.update({
           where: { id: instrument.id },

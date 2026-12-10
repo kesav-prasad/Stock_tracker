@@ -45,11 +45,16 @@ function createWindow() {
     height: 800,
     show: false,
     backgroundColor: '#111',
+    autoHideMenuBar: true,
     webPreferences: {
       nodeIntegration: true,
       contextIsolation: false
     }
   });
+
+  mainWindow.setMenuBarVisibility(false);
+  const { Menu } = require('electron');
+  Menu.setApplicationMenu(null);
 
   mainWindow.once('ready-to-show', () => mainWindow.show());
 
@@ -75,26 +80,63 @@ async function startBackend() {
     ? path.join(userData, 'market_tracker.db')
     : path.join(__dirname, 'backend/prisma/dev.db');
 
-  // Copy template DB to userData on first run or if it's empty
-  let needsCopy = !fs.existsSync(dbPath);
-  if (!needsCopy) {
-    const stats = fs.statSync(dbPath);
-    if (stats.size === 0) needsCopy = true;
-  }
-  
-  if (app.isPackaged && needsCopy) {
+  // Copy template DB to userData on first run or if it's empty / older than bundled template
+  let templateSrc = null;
+  if (app.isPackaged) {
     const templatePaths = [
       path.join(process.resourcesPath, 'backend/prisma/dev.db'),
       path.join(process.resourcesPath, 'backend/dev.db'),
     ];
     for (const src of templatePaths) {
-      if (fs.existsSync(src)) {
-        log(`Copying DB: ${src} → ${dbPath}`);
-        fs.copyFileSync(src, dbPath);
+      if (fs.existsSync(src) && fs.statSync(src).size > 1000) {
+        templateSrc = src;
         break;
       }
     }
-    if (!fs.existsSync(dbPath)) log('WARNING: No template DB found to copy!');
+
+    const templateMetaPath = path.join(process.resourcesPath, 'backend/prisma/db_meta.json');
+    const installedMetaPath = path.join(userData, 'db_installed_meta.json');
+    let shouldUpgrade = false;
+
+    if (!fs.existsSync(dbPath) || fs.statSync(dbPath).size === 0) {
+      shouldUpgrade = true;
+    } else if (templateSrc && fs.existsSync(templateMetaPath)) {
+      if (!fs.existsSync(installedMetaPath)) {
+        // App was previously installed with an older build that didn't have metadata (e.g. old Series 10)
+        shouldUpgrade = true;
+      } else {
+        try {
+          const tMeta = JSON.parse(fs.readFileSync(templateMetaPath, 'utf8'));
+          const iMeta = JSON.parse(fs.readFileSync(installedMetaPath, 'utf8'));
+          if (tMeta.seriesId > iMeta.seriesId || new Date(tMeta.buildTime) > new Date(iMeta.buildTime)) {
+            shouldUpgrade = true;
+          }
+        } catch (_) {
+          shouldUpgrade = true;
+        }
+      }
+    }
+
+    if (shouldUpgrade && templateSrc) {
+      const backupPath = path.join(userData, 'market_tracker_backup.db');
+      if (fs.existsSync(dbPath) && fs.statSync(dbPath).size > 0) {
+        try {
+          fs.copyFileSync(dbPath, backupPath);
+          log(`Backed up existing DB to ${backupPath}`);
+        } catch (e) {
+          log(`Backup warning: ${e.message}`);
+        }
+      }
+      fs.copyFileSync(templateSrc, dbPath);
+      log(`Copied fresh template DB (${fs.statSync(dbPath).size} bytes) to ${dbPath}`);
+      if (fs.existsSync(templateMetaPath)) {
+        try {
+          fs.copyFileSync(templateMetaPath, installedMetaPath);
+        } catch (_) {}
+      }
+    } else if (!fs.existsSync(dbPath)) {
+      log('WARNING: No template DB found to copy!');
+    }
   }
 
   // ── Prisma engine ──

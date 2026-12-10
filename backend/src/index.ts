@@ -31,6 +31,32 @@ app.get('/api/health', async (req, res) => {
   }
 });
 
-app.listen(PORT, () => {
+async function onStartup() {
+  try {
+    const versionResult: any = await prisma.$queryRawUnsafe(`PRAGMA user_version;`);
+    const currentVersion = versionResult?.[0]?.user_version ?? 0;
+    if (currentVersion < 1) {
+      console.log('Applying migration v1: Resetting all favourites to 0');
+      await prisma.$executeRawUnsafe(`UPDATE Instrument SET isFavourite = 0, favouriteCreatedAt = NULL;`);
+      await prisma.$executeRawUnsafe(`PRAGMA user_version = 1;`);
+      console.log('Migration v1 applied successfully: all favourites cleared.');
+    } else {
+      // Safety check: if ALL instruments are marked as favourite (corrupted state), reset them
+      const favCountResult: any = await prisma.$queryRawUnsafe(`SELECT COUNT(*) as count FROM Instrument WHERE isFavourite = 1;`);
+      const totalCountResult: any = await prisma.$queryRawUnsafe(`SELECT COUNT(*) as count FROM Instrument;`);
+      const favCount = favCountResult?.[0]?.count ?? 0;
+      const totalCount = totalCountResult?.[0]?.count ?? 0;
+      if (totalCount > 0 && favCount === totalCount) {
+        console.log('Detected corruption: 100% of instruments were starred. Resetting all favourites to 0.');
+        await prisma.$executeRawUnsafe(`UPDATE Instrument SET isFavourite = 0, favouriteCreatedAt = NULL;`);
+      }
+    }
+  } catch (e: any) {
+    console.warn('Startup check error (non-fatal):', e.message);
+  }
+}
+
+app.listen(PORT, async () => {
   console.log(`Server running on port ${PORT}`);
+  await onStartup();
 });
